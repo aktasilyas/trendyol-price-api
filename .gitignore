@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.env
+storage/
+*.html
+debug*.mjs
+find-selectors.mjs
+test-scraper.mjs
