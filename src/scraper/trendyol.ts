@@ -1,11 +1,53 @@
 // src/scraper/trendyol.ts
 import { addExtra } from 'playwright-extra';
-import { chromium as baseChromium } from 'playwright';
+import { chromium as baseChromium, type Browser } from 'playwright';
 import StealthPlugin from 'puppeteer-extra-plugin-stealth';
 import type { TrendyolProduct } from '../types/index.js';
 
 const chromium = addExtra(baseChromium);
 chromium.use(StealthPlugin());
+
+// Singleton browser instance — tüm istekler paylaşır
+let browserInstance: Browser | null = null;
+let browserLaunchPromise: Promise<Browser> | null = null;
+
+async function getBrowser(proxyUrl?: string): Promise<Browser> {
+  if (browserInstance?.isConnected()) return browserInstance;
+
+  // Eşzamanlı launch isteklerini tek promise'e yönlendir
+  if (!browserLaunchPromise) {
+    const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH || undefined;
+    browserLaunchPromise = chromium.launch({
+      headless: true,
+      executablePath,
+      args: ['--no-sandbox', '--disable-setuid-sandbox'],
+      ...(proxyUrl ? { proxy: { server: proxyUrl } } : {}),
+    });
+  }
+
+  try {
+    browserInstance = await browserLaunchPromise;
+
+    // Browser kapandığında referansı temizle
+    browserInstance.on('disconnected', () => {
+      browserInstance = null;
+      browserLaunchPromise = null;
+    });
+
+    return browserInstance;
+  } catch (err) {
+    browserLaunchPromise = null;
+    throw err;
+  }
+}
+
+// Graceful shutdown
+process.on('SIGTERM', async () => {
+  if (browserInstance) await browserInstance.close();
+});
+process.on('SIGINT', async () => {
+  if (browserInstance) await browserInstance.close();
+});
 
 interface ScraperOptions {
   proxyUrl?: string;
@@ -17,15 +59,10 @@ export async function scrapeSearchPage(
   options: ScraperOptions = {}
 ): Promise<TrendyolProduct[]> {
   const { proxyUrl, delayMs = 2000 } = options;
-
-  const browser = await chromium.launch({
-    headless: true,
-    args: ['--no-sandbox', '--disable-setuid-sandbox'],
-    ...(proxyUrl ? { proxy: { server: proxyUrl } } : {}),
-  });
+  const browser = await getBrowser(proxyUrl);
+  const page = await browser.newPage();
 
   try {
-    const page = await browser.newPage();
     await page.goto(searchUrl, { waitUntil: 'networkidle' });
     await page.waitForTimeout(delayMs + Math.random() * 1000);
 
@@ -53,12 +90,11 @@ export async function scrapeSearchPage(
           const originalPriceText = originalPriceEl?.textContent?.replace(/[^\d,]/g, '').replace(',', '.') || priceText;
           const originalPrice = parseFloat(originalPriceText) || price;
 
-          // .product-card kendisi <a> elementi
           const link = (card as HTMLAnchorElement).getAttribute('href') || '';
           const productId = card.getAttribute('id') || link.match(/p-(\d+)/)?.[1] || '';
           const image = (card.querySelector('img[data-testid="image-img"]') as HTMLImageElement)?.src || '';
 
-          if (!productId || price <= 0 || price > 999999) return;
+          if (!productId || !name || price <= 0 || price > 999999) return;
 
           result.push({
             productId,
@@ -93,7 +129,7 @@ export async function scrapeSearchPage(
       scrapedAt: new Date(),
     }));
   } finally {
-    await browser.close();
+    await page.close();
   }
 }
 
@@ -102,15 +138,10 @@ export async function scrapeProductPage(
   options: ScraperOptions = {}
 ): Promise<TrendyolProduct | null> {
   const { proxyUrl, delayMs = 2000 } = options;
-
-  const browser = await chromium.launch({
-    headless: true,
-    args: ['--no-sandbox', '--disable-setuid-sandbox'],
-    ...(proxyUrl ? { proxy: { server: proxyUrl } } : {}),
-  });
+  const browser = await getBrowser(proxyUrl);
+  const page = await browser.newPage();
 
   try {
-    const page = await browser.newPage();
     await page.goto(productUrl, { waitUntil: 'networkidle' });
     await page.waitForTimeout(delayMs);
 
@@ -160,7 +191,7 @@ export async function scrapeProductPage(
       };
     });
 
-    if (!product.productId) return null;
+    if (!product.productId || !product.name || product.currentPrice <= 0) return null;
 
     return {
       ...product,
@@ -172,7 +203,7 @@ export async function scrapeProductPage(
       scrapedAt: new Date(),
     };
   } finally {
-    await browser.close();
+    await page.close();
   }
 }
 

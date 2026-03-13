@@ -1,13 +1,45 @@
 // src/api/middleware.ts
 import { Request, Response, NextFunction } from 'express';
 import { pool } from '../db/index.js';
-import { TIER_LIMITS } from '../types/index.js';
+import type { ApiKeyRecord, Tier } from '../types/index.js';
+
+// RapidAPI subscription → internal tier mapping
+const RAPIDAPI_TIER_MAP: Record<string, Tier> = {
+  BASIC: 'free',
+  PRO: 'basic',
+  ULTRA: 'pro',
+  MEGA: 'business',
+  CUSTOM: 'business',
+};
 
 export async function apiKeyAuth(
   req: Request,
   res: Response,
   next: NextFunction
 ): Promise<void> {
+  // --- RapidAPI proxy secret kontrolü ---
+  const rapidApiSecret = process.env.RAPIDAPI_PROXY_SECRET;
+  const incomingSecret = req.headers['x-rapidapi-proxy-secret'] as string;
+
+  if (rapidApiSecret && incomingSecret === rapidApiSecret) {
+    // İstek RapidAPI'den geliyor — rate limit RapidAPI tarafından yönetilir
+    const subscription = (req.headers['x-rapidapi-subscription'] as string || 'BASIC').toUpperCase();
+    const tier: Tier = RAPIDAPI_TIER_MAP[subscription] || 'free';
+    const rapidApiUser = req.headers['x-rapidapi-user'] as string || 'unknown';
+
+    req.apiKey = {
+      id: `rapidapi-${rapidApiUser}`,
+      key: `rapidapi-${rapidApiUser}`,
+      tier,
+      requests_this_month: 0,
+      monthly_limit: 999999, // RapidAPI kendi limitini yönetir
+      reset_at: new Date().toISOString(),
+      created_at: new Date().toISOString(),
+    };
+    return next();
+  }
+
+  // --- Doğrudan API key kontrolü (mevcut akış) ---
   const apiKey = req.headers['x-api-key'] as string;
 
   if (!apiKey) {
@@ -16,49 +48,51 @@ export async function apiKeyAuth(
   }
 
   try {
-    const { rows } = await pool.query(
-      `SELECT * FROM api_keys WHERE key = $1`,
+    // Tek atomic sorgu: reset + increment + limit kontrolü
+    const { rows } = await pool.query<ApiKeyRecord>(
+      `UPDATE api_keys
+       SET
+         requests_this_month = CASE
+           WHEN NOW() > reset_at THEN 1
+           ELSE requests_this_month + 1
+         END,
+         reset_at = CASE
+           WHEN NOW() > reset_at THEN date_trunc('month', NOW()) + INTERVAL '1 month'
+           ELSE reset_at
+         END
+       WHERE key = $1
+         AND (
+           -- Ay sıfırlandıysa her zaman izin ver (ilk istek)
+           NOW() > reset_at
+           -- Sıfırlanmadıysa limit kontrolü yap
+           OR requests_this_month < monthly_limit
+         )
+       RETURNING *`,
       [apiKey]
     );
 
     if (!rows.length) {
-      res.status(403).json({ error: 'Invalid API key.' });
-      return;
-    }
-
-    const keyRecord = rows[0];
-
-    // Aylık sıfırlama kontrolü
-    if (new Date() > new Date(keyRecord.reset_at)) {
-      await pool.query(
-        `UPDATE api_keys
-         SET requests_this_month = 0,
-             reset_at = date_trunc('month', NOW()) + INTERVAL '1 month'
-         WHERE key = $1`,
+      // Key bulunamadı mı yoksa limit mi aşıldı?
+      const { rows: keyCheck } = await pool.query(
+        `SELECT tier, monthly_limit, requests_this_month FROM api_keys WHERE key = $1`,
         [apiKey]
       );
-      keyRecord.requests_this_month = 0;
-    }
 
-    // Limit kontrolü
-    if (keyRecord.requests_this_month >= keyRecord.monthly_limit) {
+      if (!keyCheck.length) {
+        res.status(403).json({ error: 'Invalid API key.' });
+        return;
+      }
+
       res.status(429).json({
         error: 'Monthly limit reached.',
-        limit: keyRecord.monthly_limit,
-        tier: keyRecord.tier,
+        limit: keyCheck[0].monthly_limit,
+        tier: keyCheck[0].tier,
         upgrade: 'https://yourdomain.com/pricing',
       });
       return;
     }
 
-    // Kullanım sayacını artır
-    await pool.query(
-      `UPDATE api_keys SET requests_this_month = requests_this_month + 1 WHERE key = $1`,
-      [apiKey]
-    );
-
-    // Request'e bilgi ekle (sonraki handler'lar için)
-    (req as any).apiKey = keyRecord;
+    req.apiKey = rows[0];
     next();
   } catch (err) {
     console.error('Auth middleware error:', err);

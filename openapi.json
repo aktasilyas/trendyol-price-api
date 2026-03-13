@@ -1,0 +1,312 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Trendyol Price & Stock API",
+    "description": "Real-time product prices, stock status, and price history from Trendyol, Turkey's largest e-commerce platform.",
+    "version": "1.0.0"
+  },
+  "servers": [
+    {
+      "url": "https://trendyol-price-api-lingering-river-1779.fly.dev"
+    }
+  ],
+  "paths": {
+    "/v1/products/search": {
+      "get": {
+        "operationId": "searchProducts",
+        "summary": "Search Products",
+        "description": "Search for products on Trendyol by keyword. Returns product name, brand, price, discount rate, stock status, and images.",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": true,
+            "description": "Search keyword (e.g. iphone, samsung, nike)",
+            "schema": {
+              "type": "string",
+              "example": "iphone"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Maximum number of results (1-100, default: 20)",
+            "schema": {
+              "type": "integer",
+              "default": 20,
+              "minimum": 1,
+              "maximum": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful search results",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "source": {
+                      "type": "string",
+                      "enum": ["cache", "fresh"]
+                    },
+                    "count": {
+                      "type": "integer"
+                    },
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Product"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing required parameter q"
+          },
+          "401": {
+            "description": "API key required"
+          },
+          "429": {
+            "description": "Monthly request limit reached"
+          }
+        }
+      }
+    },
+    "/v1/products/{productId}": {
+      "get": {
+        "operationId": "getProduct",
+        "summary": "Get Product Details",
+        "description": "Get detailed information about a specific product including current price, original price, discount rate, stock status, and images.",
+        "parameters": [
+          {
+            "name": "productId",
+            "in": "path",
+            "required": true,
+            "description": "Trendyol product ID",
+            "schema": {
+              "type": "string",
+              "example": "857296118"
+            }
+          },
+          {
+            "name": "fresh",
+            "in": "query",
+            "required": false,
+            "description": "Force fresh scrape instead of using cache (true/false)",
+            "schema": {
+              "type": "string",
+              "enum": ["true", "false"],
+              "default": "false"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Product details",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "source": {
+                      "type": "string",
+                      "enum": ["cache", "fresh"]
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/Product"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Product not found"
+          }
+        }
+      }
+    },
+    "/v1/products/{productId}/history": {
+      "get": {
+        "operationId": "getPriceHistory",
+        "summary": "Get Price History",
+        "description": "Get price history for a product over time. Requires Pro tier or above.",
+        "parameters": [
+          {
+            "name": "productId",
+            "in": "path",
+            "required": true,
+            "description": "Trendyol product ID",
+            "schema": {
+              "type": "string",
+              "example": "857296118"
+            }
+          },
+          {
+            "name": "days",
+            "in": "query",
+            "required": false,
+            "description": "Number of days of history (1-365, default: 7)",
+            "schema": {
+              "type": "integer",
+              "default": 7,
+              "minimum": 1,
+              "maximum": 365
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Price history data",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "productId": {
+                      "type": "string"
+                    },
+                    "days": {
+                      "type": "integer"
+                    },
+                    "count": {
+                      "type": "integer"
+                    },
+                    "history": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "price": {
+                            "type": "number"
+                          },
+                          "original_price": {
+                            "type": "number"
+                          },
+                          "in_stock": {
+                            "type": "boolean"
+                          },
+                          "recorded_at": {
+                            "type": "string",
+                            "format": "date-time"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Price history requires Pro tier or above"
+          }
+        }
+      }
+    },
+    "/v1/health": {
+      "get": {
+        "operationId": "healthCheck",
+        "summary": "Health Check",
+        "description": "Check if the API is running. Does not require authentication.",
+        "responses": {
+          "200": {
+            "description": "API is healthy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "example": "ok"
+                    },
+                    "timestamp": {
+                      "type": "string",
+                      "format": "date-time"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Product": {
+        "type": "object",
+        "properties": {
+          "productId": {
+            "type": "string",
+            "description": "Unique product identifier"
+          },
+          "url": {
+            "type": "string",
+            "description": "Trendyol product page URL"
+          },
+          "name": {
+            "type": "string",
+            "description": "Product name"
+          },
+          "brand": {
+            "type": "string",
+            "description": "Brand name"
+          },
+          "category": {
+            "type": "string",
+            "description": "Product category"
+          },
+          "currentPrice": {
+            "type": "number",
+            "description": "Current selling price in TRY"
+          },
+          "originalPrice": {
+            "type": "number",
+            "description": "Original price before discount in TRY"
+          },
+          "discountRate": {
+            "type": "integer",
+            "description": "Discount percentage (0-100)"
+          },
+          "currency": {
+            "type": "string",
+            "default": "TRY"
+          },
+          "inStock": {
+            "type": "boolean",
+            "description": "Whether the product is in stock"
+          },
+          "rating": {
+            "type": "number",
+            "description": "Product rating (0-5)"
+          },
+          "reviewCount": {
+            "type": "integer",
+            "description": "Number of reviews"
+          },
+          "images": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Product image URLs"
+          },
+          "scrapedAt": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the data was last scraped"
+          }
+        }
+      }
+    }
+  }
+}

@@ -2,8 +2,46 @@
 import { Router, Request, Response } from 'express';
 import { pool } from '../db/index.js';
 import { scrapeProductPage, scrapeSearchPage } from '../scraper/trendyol.js';
+import type { TrendyolProduct } from '../types/index.js';
+import type { PoolClient } from 'pg';
 
 export const router = Router();
+
+/** LIKE/ILIKE pattern karakterlerini escape eder */
+function escapeLikePattern(input: string): string {
+  return input.replace(/[%_\\]/g, '\\$&');
+}
+
+/** Ürünü DB'ye upsert eder ve fiyat geçmişine ekler (transaction içinde) */
+async function upsertProductWithHistory(
+  client: PoolClient,
+  p: TrendyolProduct
+): Promise<void> {
+  await client.query(
+    `INSERT INTO products
+       (product_id, url, name, brand, category, current_price, original_price,
+        discount_rate, in_stock, rating, review_count, images, scraped_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
+     ON CONFLICT (product_id) DO UPDATE SET
+       current_price = EXCLUDED.current_price,
+       original_price = EXCLUDED.original_price,
+       discount_rate = EXCLUDED.discount_rate,
+       in_stock = EXCLUDED.in_stock,
+       rating = EXCLUDED.rating,
+       review_count = EXCLUDED.review_count,
+       images = EXCLUDED.images,
+       scraped_at = EXCLUDED.scraped_at`,
+    [p.productId, p.url, p.name, p.brand, p.category,
+     p.currentPrice, p.originalPrice, p.discountRate,
+     p.inStock, p.rating, p.reviewCount, JSON.stringify(p.images), p.scrapedAt]
+  );
+
+  await client.query(
+    `INSERT INTO price_history (product_id, price, original_price, in_stock)
+     VALUES ($1, $2, $3, $4)`,
+    [p.productId, p.currentPrice, p.originalPrice, p.inStock]
+  );
+}
 
 /**
  * GET /products/search?q=iphone&limit=20
@@ -16,14 +54,17 @@ router.get('/products/search', async (req: Request, res: Response) => {
     return res.status(400).json({ error: 'q parameter is required' });
   }
 
+  const parsedLimit = Math.max(1, Math.min(parseInt(limit as string) || 20, 100));
+
   try {
-    // Önce DB cache'e bak (son 1 saat)
+    // Önce DB cache'e bak (son 1 saat) — LIKE pattern escape
+    const escaped = escapeLikePattern(q);
     const { rows } = await pool.query(
-      `SELECT * FROM products 
-       WHERE name ILIKE $1 AND scraped_at > NOW() - INTERVAL '1 hour'
+      `SELECT * FROM products
+       WHERE name ILIKE $1 ESCAPE '\\' AND scraped_at > NOW() - INTERVAL '1 hour'
        ORDER BY scraped_at DESC
        LIMIT $2`,
-      [`%${q}%`, parseInt(limit as string)]
+      [`%${escaped}%`, parsedLimit]
     );
 
     if (rows.length > 0) {
@@ -40,31 +81,19 @@ router.get('/products/search', async (req: Request, res: Response) => {
       proxyUrl: process.env.PROXY_URL,
     });
 
-    // DB'ye kaydet
-    for (const p of products) {
-      await pool.query(
-        `INSERT INTO products 
-           (product_id, url, name, brand, category, current_price, original_price, discount_rate, in_stock, rating, review_count, images, scraped_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
-         ON CONFLICT (product_id) DO UPDATE SET
-           current_price = EXCLUDED.current_price,
-           original_price = EXCLUDED.original_price,
-           discount_rate = EXCLUDED.discount_rate,
-           in_stock = EXCLUDED.in_stock,
-           rating = EXCLUDED.rating,
-           review_count = EXCLUDED.review_count,
-           scraped_at = EXCLUDED.scraped_at`,
-        [p.productId, p.url, p.name, p.brand, p.category,
-         p.currentPrice, p.originalPrice, p.discountRate,
-         p.inStock, p.rating, p.reviewCount, JSON.stringify(p.images), p.scrapedAt]
-      );
-
-      // Fiyat geçmişine ekle
-      await pool.query(
-        `INSERT INTO price_history (product_id, price, original_price, in_stock)
-         VALUES ($1, $2, $3, $4)`,
-        [p.productId, p.currentPrice, p.originalPrice, p.inStock]
-      );
+    // Transaction ile batch kaydet
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      for (const p of products) {
+        await upsertProductWithHistory(client, p);
+      }
+      await client.query('COMMIT');
+    } catch (dbErr) {
+      await client.query('ROLLBACK');
+      throw dbErr;
+    } finally {
+      client.release();
     }
 
     return res.json({
@@ -73,24 +102,24 @@ router.get('/products/search', async (req: Request, res: Response) => {
       data: products,
     });
   } catch (err) {
-    console.error(err);
-    return res.status(500).json({ error: 'Scraping failed' });
+    console.error('Search error:', err);
+    return res.status(500).json({ error: 'Search failed' });
   }
 });
 
 /**
- * GET /products/:productId
+ * GET /products/:productId?fresh=true
  * Belirli bir ürünün güncel fiyat ve stok bilgisi
  */
 router.get('/products/:productId', async (req: Request, res: Response) => {
   const { productId } = req.params;
-  const { fresh } = req.query;
+  const fresh = req.query.fresh === 'true';
 
   try {
     if (!fresh) {
       // Cache'den dön (1 saat)
       const { rows } = await pool.query(
-        `SELECT * FROM products 
+        `SELECT * FROM products
          WHERE product_id = $1 AND scraped_at > NOW() - INTERVAL '1 hour'`,
         [productId]
       );
@@ -116,35 +145,23 @@ router.get('/products/:productId', async (req: Request, res: Response) => {
       return res.status(404).json({ error: 'Product not found' });
     }
 
-    await pool.query(
-      `INSERT INTO products 
-         (product_id, url, name, brand, category, current_price, original_price, discount_rate, in_stock, rating, review_count, images, scraped_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
-       ON CONFLICT (product_id) DO UPDATE SET
-         current_price = EXCLUDED.current_price,
-         original_price = EXCLUDED.original_price,
-         discount_rate = EXCLUDED.discount_rate,
-         in_stock = EXCLUDED.in_stock,
-         rating = EXCLUDED.rating,
-         review_count = EXCLUDED.review_count,
-         images = EXCLUDED.images,
-         scraped_at = EXCLUDED.scraped_at`,
-      [product.productId, product.url, product.name, product.brand,
-       product.category, product.currentPrice, product.originalPrice,
-       product.discountRate, product.inStock, product.rating,
-       product.reviewCount, JSON.stringify(product.images), product.scrapedAt]
-    );
-
-    await pool.query(
-      `INSERT INTO price_history (product_id, price, original_price, in_stock)
-       VALUES ($1, $2, $3, $4)`,
-      [product.productId, product.currentPrice, product.originalPrice, product.inStock]
-    );
+    // Transaction ile kaydet
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await upsertProductWithHistory(client, product);
+      await client.query('COMMIT');
+    } catch (dbErr) {
+      await client.query('ROLLBACK');
+      throw dbErr;
+    } finally {
+      client.release();
+    }
 
     return res.json({ source: 'fresh', data: product });
   } catch (err) {
-    console.error(err);
-    return res.status(500).json({ error: 'Scraping failed' });
+    console.error('Product fetch error:', err);
+    return res.status(500).json({ error: 'Failed to fetch product' });
   }
 });
 
@@ -154,8 +171,7 @@ router.get('/products/:productId', async (req: Request, res: Response) => {
  */
 router.get('/products/:productId/history', async (req: Request, res: Response) => {
   const { productId } = req.params;
-  const days = parseInt(req.query.days as string || '7');
-  const apiKey = (req as any).apiKey;
+  const apiKey = req.apiKey!;
 
   // Free ve Basic tier fiyat geçmişi göremez
   if (apiKey.tier === 'free' || apiKey.tier === 'basic') {
@@ -166,7 +182,8 @@ router.get('/products/:productId/history', async (req: Request, res: Response) =
   }
 
   try {
-    const safeDays = Math.max(1, Math.min(isNaN(days) ? 7 : days, 365));
+    const parsed = parseInt(req.query.days as string);
+    const safeDays = Math.max(1, Math.min(isNaN(parsed) ? 7 : parsed, 365));
 
     const { rows } = await pool.query(
       `SELECT price, original_price, in_stock, recorded_at
@@ -183,14 +200,7 @@ router.get('/products/:productId/history', async (req: Request, res: Response) =
       history: rows,
     });
   } catch (err) {
-    console.error(err);
+    console.error('Price history error:', err);
     return res.status(500).json({ error: 'Failed to fetch price history' });
   }
-});
-
-/**
- * GET /health
- */
-router.get('/health', (_req, res) => {
-  res.json({ status: 'ok', timestamp: new Date().toISOString() });
 });

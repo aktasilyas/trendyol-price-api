@@ -6,6 +6,9 @@ dotenv.config();
 
 export const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
+  max: 20,                   // Eşzamanlı bağlantı limiti
+  idleTimeoutMillis: 30000,  // Boşta kalan bağlantı timeout
+  connectionTimeoutMillis: 5000,
 });
 
 export async function initDb(): Promise<void> {
@@ -49,13 +52,13 @@ export async function initDb(): Promise<void> {
         created_at           TIMESTAMPTZ DEFAULT NOW()
       );
 
-      CREATE INDEX IF NOT EXISTS idx_price_history_product_id 
+      CREATE INDEX IF NOT EXISTS idx_price_history_product_id
         ON price_history(product_id, recorded_at DESC);
 
-      CREATE INDEX IF NOT EXISTS idx_products_brand 
+      CREATE INDEX IF NOT EXISTS idx_products_brand
         ON products(brand);
     `);
-    console.log('✅ Database initialized');
+    console.log('Database initialized');
   } finally {
     client.release();
   }
