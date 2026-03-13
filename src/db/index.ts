@@ -57,6 +57,22 @@ export async function initDb(): Promise<void> {
 
       CREATE INDEX IF NOT EXISTS idx_products_brand
         ON products(brand);
+
+      CREATE TABLE IF NOT EXISTS reviews (
+        review_id    TEXT NOT NULL,
+        product_id   TEXT NOT NULL,
+        user_name    TEXT,
+        rating       NUMERIC(2,1),
+        comment      TEXT,
+        review_date  TEXT,
+        seller_name  TEXT,
+        likes        INT DEFAULT 0,
+        scraped_at   TIMESTAMPTZ DEFAULT NOW(),
+        PRIMARY KEY (review_id, product_id)
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_reviews_product_id
+        ON reviews(product_id, scraped_at DESC);
     `);
     console.log('Database initialized');
   } finally {

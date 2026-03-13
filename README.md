@@ -6,7 +6,12 @@ Trendyol (Türkiye'nin en büyük e-ticaret platformu) üzerinden gerçek zamanl
 
 - **Ürün Arama**: Trendyol'da anahtar kelimeyle ürün arar, sonuçları fiyat/stok/indirim bilgileriyle döner
 - **Ürün Detayı**: Belirli bir ürünün güncel fiyat, orijinal fiyat, indirim oranı, stok durumu, marka, kategori, puan ve görsellerini getirir
-- **Fiyat Geçmişi**: Bir ürünün zaman içindeki fiyat değişimlerini takip eder (Pro ve üzeri tier)
+- **Fiyat Geçmişi**: Bir ürünün zaman içindeki fiyat değişimlerini takip eder (Pro+)
+- **Ürün Yorumları**: Kullanıcı yorumlarını, puanları ve satıcı bilgilerini getirir (Pro+)
+- **Benzer Ürünler**: Bir ürüne benzer/önerilen ürünleri listeler (Pro+)
+- **Popüler Ürünler**: Trendyol'daki en çok satan ürünleri getirir
+- **Kategoriler**: Trendyol ana kategori listesini döner
+- **Marka Ürünleri**: Belirli bir markanın ürünlerini listeler
 - **Otomatik Caching**: Sonuçları 1 saat cache'ler, `fresh=true` parametresiyle anlık veri çekilebilir
 
 ## Teknoloji Stack'i
@@ -49,13 +54,13 @@ trendyol-price-api/
 │   ├── index.ts              # Express app başlatma, rate limit, route tanımları
 │   ├── api/
 │   │   ├── middleware.ts     # API key auth + RapidAPI proxy secret doğrulama
-│   │   └── routes.ts        # /products/search, /products/:id, /products/:id/history
+│   │   └── routes.ts        # Tüm API endpoint'leri (9 endpoint)
 │   ├── db/
-│   │   └── index.ts         # PostgreSQL bağlantısı ve tablo oluşturma (products, price_history, api_keys)
+│   │   └── index.ts         # PostgreSQL bağlantısı ve tablo oluşturma (products, price_history, api_keys, reviews)
 │   ├── scraper/
-│   │   └── trendyol.ts      # Playwright ile Trendyol scraping (arama + ürün detay)
+│   │   └── trendyol.ts      # Playwright ile Trendyol scraping (arama, detay, trending, marka, yorum, benzer)
 │   └── types/
-│       └── index.ts         # TypeScript type tanımları (TrendyolProduct, ApiKeyRecord, Tier)
+│       └── index.ts         # TypeScript type tanımları (TrendyolProduct, TrendyolReview, TrendyolCategory, ApiKeyRecord, Tier)
 ├── scripts/
 │   └── create-api-key.ts    # API key oluşturma scripti
 ├── .github/
@@ -102,6 +107,19 @@ trendyol-price-api/
 | original_price | NUMERIC(10,2) | Orijinal fiyat |
 | in_stock | BOOLEAN | Stok durumu |
 | recorded_at | TIMESTAMPTZ | Kayıt zamanı |
+
+**reviews** — Ürün yorumları
+| Kolon | Tip | Açıklama |
+|---|---|---|
+| review_id | TEXT (PK) | Yorum ID'si |
+| product_id | TEXT (PK) | Ürün referansı |
+| user_name | TEXT | Yorumcu adı |
+| rating | NUMERIC(2,1) | Puan (0-5) |
+| comment | TEXT | Yorum metni |
+| review_date | TEXT | Yorum tarihi |
+| seller_name | TEXT | Satıcı adı |
+| likes | INT | Beğeni sayısı |
+| scraped_at | TIMESTAMPTZ | Son scrape zamanı |
 
 **api_keys** — API anahtarları ve rate limiting
 | Kolon | Tip | Açıklama |
@@ -204,14 +222,67 @@ X-Api-Key: ty_pro_xxx
 
 > ⚠️ Free ve Basic tier kullanıcılar fiyat geçmişine erişemez (403 hatası).
 
+### Ürün Yorumları (Pro+)
+```
+GET /v1/products/{productId}/reviews
+X-Api-Key: ty_pro_xxx
+```
+
+| Parametre | Zorunlu | Açıklama |
+|---|---|---|
+| productId | ✅ | Trendyol ürün ID'si |
+
+> ⚠️ Free ve Basic tier kullanıcılar yorumlara erişemez (403 hatası).
+
+### Benzer Ürünler (Pro+)
+```
+GET /v1/products/{productId}/similar
+X-Api-Key: ty_pro_xxx
+```
+
+| Parametre | Zorunlu | Açıklama |
+|---|---|---|
+| productId | ✅ | Trendyol ürün ID'si |
+
+> ⚠️ Free ve Basic tier kullanıcılar benzer ürünlere erişemez (403 hatası).
+
+### Popüler Ürünler
+```
+GET /v1/products/trending?limit=20
+X-Api-Key: ty_free_xxx
+```
+
+| Parametre | Zorunlu | Açıklama |
+|---|---|---|
+| limit | ❌ | Sonuç sayısı (1-100, varsayılan: 20) |
+
+### Kategoriler
+```
+GET /v1/categories
+X-Api-Key: ty_free_xxx
+```
+
+Trendyol ana kategori listesini döner. Parametre gerektirmez.
+
+### Marka Ürünleri
+```
+GET /v1/brands/{brandName}/products?limit=20
+X-Api-Key: ty_free_xxx
+```
+
+| Parametre | Zorunlu | Açıklama |
+|---|---|---|
+| brandName | ✅ | Marka URL slug'ı (örn: nike, apple, samsung) |
+| limit | ❌ | Sonuç sayısı (1-100, varsayılan: 20) |
+
 ## Fiyatlandırma
 
-| Tier | Fiyat | Limit/Ay | Fiyat Geçmişi |
-|---|---|---|---|
-| Free | $0 | 100 | ❌ |
-| Basic | $19/ay | 1,000 | ❌ |
-| Pro | $49/ay | 10,000 | ✅ |
-| Business | $99/ay | 50,000 | ✅ |
+| Tier | Fiyat | Limit/Ay | Fiyat Geçmişi | Yorumlar | Benzer Ürünler |
+|---|---|---|---|---|---|
+| Free | $0 | 100 | ❌ | ❌ | ❌ |
+| Basic | $19/ay | 1,000 | ❌ | ❌ | ❌ |
+| Pro | $49/ay | 10,000 | ✅ | ✅ | ✅ |
+| Business | $99/ay | 50,000 | ✅ | ✅ | ✅ |
 
 ## Kurulum (Lokal Geliştirme)
 

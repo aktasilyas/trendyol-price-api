@@ -39,6 +39,11 @@ app.get('/', (_req, res) => {
       search: 'GET /v1/products/search?q=iphone',
       product: 'GET /v1/products/:productId',
       history: 'GET /v1/products/:productId/history?days=30',
+      reviews: 'GET /v1/products/:productId/reviews',
+      similar: 'GET /v1/products/:productId/similar',
+      trending: 'GET /v1/products/trending',
+      categories: 'GET /v1/categories',
+      brandProducts: 'GET /v1/brands/:brandName/products',
       health: 'GET /v1/health',
     },
   });

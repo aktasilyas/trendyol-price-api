@@ -45,6 +45,24 @@ export const TIER_LIMITS: Record<Tier, number> = {
   business: 50000, // $99/ay
 };
 
+export interface TrendyolCategory {
+  categoryId: string;
+  name: string;
+  slug: string;
+  url: string;
+}
+
+export interface TrendyolReview {
+  reviewId: string;
+  productId: string;
+  userName: string;
+  rating: number;
+  comment: string;
+  date: string;
+  sellerName?: string;
+  likes?: number;
+}
+
 // Express Request tipini genişlet
 declare global {
   namespace Express {
